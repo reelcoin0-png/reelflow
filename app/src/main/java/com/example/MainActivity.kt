@@ -89,6 +89,7 @@ import com.example.core.auth.YouTubeAuthorizationManager
 import com.example.core.auth.findActivity
 import com.example.core.auth.signOutFromGoogle
 import com.example.core.firebase.configureAppCheck
+import com.example.core.network.InMemoryTokenStore
 import com.example.core.notifications.NotificationHelper
 import com.example.data.local.AppPreferences
 import com.example.data.local.LocalAppSettings
@@ -131,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
         // STEP 1: Mandatory App Check init with launch intent BEFORE setContent/ViewModels/Firebase calls
         configureAppCheck(this, intent)
+        InMemoryTokenStore.init(applicationContext)
         NotificationHelper.ensureChannels(this)
         handleIncomingOAuthIntent(intent)
 

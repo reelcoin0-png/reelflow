@@ -222,9 +222,13 @@ fun PipelineDetailScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("1 · AI Video Analyzer", style = MaterialTheme.typography.titleMedium)
+                        Text("1 · AI Content Analysis", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Powered by Gemini via Firebase AI Logic",
+                            if (!item.localUriString.isNullOrBlank()) {
+                                "Metadata + 1 preview frame (Gemini)"
+                            } else {
+                                "Metadata only — no video file attached"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -233,6 +237,13 @@ fun PipelineDetailScreen(
                         StatusPill(text = "${item.aiQualityScore}/100", tone = BadgeTone.CONNECTED)
                     }
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Limitation: Full video/audio track inspection, speech transcripts, auto-captions, and video editing are not performed. Verify audio and copyright manually in Step 2.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = glass.warning
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
 

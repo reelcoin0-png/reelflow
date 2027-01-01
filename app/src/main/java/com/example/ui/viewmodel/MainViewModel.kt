@@ -436,6 +436,9 @@ class MainViewModel(
 
     fun disconnectInstagram() {
         viewModelScope.launch {
+            val currentToken = InMemoryTokenStore.instagramToken?.accessToken
+            val backendUrl = localSettings.value.oauthBackendBaseUrl
+            tokenService.revokeInstagramTokenViaBackend(backendUrl, currentToken)
             InMemoryTokenStore.instagramToken = null
             _instagramMedia.value = emptyList()
             firestoreRepo.updateProfileFields(
@@ -584,16 +587,52 @@ class MainViewModel(
     }
 
     fun fetchMyInstagramReels() {
-        val token = InMemoryTokenStore.instagramToken
-        if (token == null || token.isExpired) {
+        val currentToken = InMemoryTokenStore.instagramToken
+        if (currentToken == null) {
             _banner.value = AsyncBannerState.Error(
-                "Connect Instagram via official Meta OAuth first (or reconnect if your session expired)."
+                "Connect Instagram via official Meta OAuth first to load your Reels."
             )
             return
         }
         viewModelScope.launch {
             _isFetchingInstagram.value = true
-            instagramApi.fetchMyVideosAndReels(token.accessToken)
+            var activeToken = currentToken
+            if (activeToken.isExpired) {
+                val refreshed = tokenService.refreshInstagramTokenViaBackend(
+                    backendBaseUrl = localSettings.value.oauthBackendBaseUrl,
+                    currentAccessToken = activeToken.accessToken,
+                    existingUsername = activeToken.username ?: _profile.value?.instagramUsername
+                )
+                if (refreshed.isSuccess) {
+                    activeToken = refreshed.getOrThrow()
+                    firestoreRepo.updateProfileFields(
+                        mapOf("instagramTokenExpiryLabel" to (activeToken.expiryLabel ?: "Refreshed"))
+                    )
+                    firestoreRepo.appendLog(
+                        "INSTAGRAM_REFRESHED",
+                        "Refreshed Instagram OAuth session via HTTPS backend.",
+                        LogSeverity.INFO
+                    )
+                } else {
+                    InMemoryTokenStore.instagramToken = null
+                    _banner.value = AsyncBannerState.Error(
+                        "Instagram session expired. Please reconnect via official Meta OAuth."
+                    )
+                    if (localSettings.value.notifyAuthExpired) {
+                        NotificationHelper.postNotification(
+                            appContext,
+                            NotificationHelper.CHANNEL_AUTOMATION,
+                            4025,
+                            "Instagram Session Expired",
+                            "Please reconnect Instagram via official Meta OAuth."
+                        )
+                    }
+                    _isFetchingInstagram.value = false
+                    return@launch
+                }
+            }
+
+            instagramApi.fetchMyVideosAndReels(activeToken.accessToken)
                 .onSuccess { list ->
                     _instagramMedia.value = list
                     firestoreRepo.appendLog(
@@ -607,16 +646,37 @@ class MainViewModel(
                 }
                 .onFailure { err ->
                     val msg = err.localizedMessage ?: "Failed to load your Instagram Reels."
-                    _banner.value = AsyncBannerState.Error(msg)
-                    if (msg.contains("expired", ignoreCase = true) && localSettings.value.notifyAuthExpired) {
-                        NotificationHelper.postNotification(
-                            appContext,
-                            NotificationHelper.CHANNEL_AUTOMATION,
-                            4025,
-                            "Instagram Session Expired",
-                            "Please reconnect Instagram via official Meta OAuth."
+                    if (msg.contains("expired", ignoreCase = true)) {
+                        val retryRefresh = tokenService.refreshInstagramTokenViaBackend(
+                            backendBaseUrl = localSettings.value.oauthBackendBaseUrl,
+                            currentAccessToken = activeToken.accessToken,
+                            existingUsername = activeToken.username ?: _profile.value?.instagramUsername
                         )
+                        if (retryRefresh.isSuccess) {
+                            val fresh = retryRefresh.getOrThrow()
+                            firestoreRepo.updateProfileFields(
+                                mapOf("instagramTokenExpiryLabel" to (fresh.expiryLabel ?: "Refreshed"))
+                            )
+                            instagramApi.fetchMyVideosAndReels(fresh.accessToken)
+                                .onSuccess { list -> _instagramMedia.value = list }
+                                .onFailure { retryErr ->
+                                    _banner.value = AsyncBannerState.Error(retryErr.localizedMessage ?: msg)
+                                }
+                            _isFetchingInstagram.value = false
+                            return@launch
+                        }
+                        InMemoryTokenStore.instagramToken = null
+                        if (localSettings.value.notifyAuthExpired) {
+                            NotificationHelper.postNotification(
+                                appContext,
+                                NotificationHelper.CHANNEL_AUTOMATION,
+                                4025,
+                                "Instagram Session Expired",
+                                "Please reconnect Instagram via official Meta OAuth."
+                            )
+                        }
                     }
+                    _banner.value = AsyncBannerState.Error(msg)
                 }
             _isFetchingInstagram.value = false
         }

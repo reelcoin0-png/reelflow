@@ -1,8 +1,10 @@
 package com.example.core.network
 
+import android.content.Context
 import android.util.Log
 import com.example.core.auth.OAuthConstants
 import com.example.core.auth.PendingOAuthSession
+import com.example.core.security.EncryptedTokenStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -28,19 +30,49 @@ data class InMemoryTokenBundle(
 }
 
 /**
- * In-memory token holder. Refresh tokens and client secrets are NEVER embedded in the APK
- * or persisted in plaintext on device.
+ * Encrypted-backed token holder. Short-lived OAuth access tokens are cached in memory and
+ * persisted encrypted via Android Keystore (AES-256-GCM) so users stay connected across restarts.
+ * Refresh tokens and client secrets are NEVER embedded in the APK or stored in plaintext.
  */
 object InMemoryTokenStore {
     @Volatile
-    var youTubeToken: InMemoryTokenBundle? = null
+    private var appContext: Context? = null
 
     @Volatile
-    var instagramToken: InMemoryTokenBundle? = null
+    private var _youTubeToken: InMemoryTokenBundle? = null
+
+    @Volatile
+    private var _instagramToken: InMemoryTokenBundle? = null
+
+    fun init(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (_youTubeToken == null) {
+            _youTubeToken = EncryptedTokenStore.loadYouTubeToken(ctx)
+        }
+        if (_instagramToken == null) {
+            _instagramToken = EncryptedTokenStore.loadInstagramToken(ctx)
+        }
+    }
+
+    var youTubeToken: InMemoryTokenBundle?
+        get() = _youTubeToken
+        set(value) {
+            _youTubeToken = value
+            appContext?.let { EncryptedTokenStore.saveYouTubeToken(it, value) }
+        }
+
+    var instagramToken: InMemoryTokenBundle?
+        get() = _instagramToken
+        set(value) {
+            _instagramToken = value
+            appContext?.let { EncryptedTokenStore.saveInstagramToken(it, value) }
+        }
 
     fun clearAll() {
-        youTubeToken = null
-        instagramToken = null
+        _youTubeToken = null
+        _instagramToken = null
+        appContext?.let { EncryptedTokenStore.clearAll(it) }
     }
 }
 
@@ -162,6 +194,81 @@ class TokenExchangeService {
         } catch (e: Exception) {
             Log.e(TAG, "Instagram backend token exchange failed", e)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Refreshes a long-lived Instagram Graph API token through the user's HTTPS backend.
+     */
+    suspend fun refreshInstagramTokenViaBackend(
+        backendBaseUrl: String,
+        currentAccessToken: String,
+        existingUsername: String? = null
+    ): Result<InMemoryTokenBundle> = withContext(Dispatchers.IO) {
+        val cleanBase = backendBaseUrl.trim().trimEnd('/')
+        if (!cleanBase.startsWith("https://")) {
+            return@withContext Result.failure(
+                IllegalStateException("HTTPS backend URL is required to refresh Instagram tokens.")
+            )
+        }
+        try {
+            val request = Request.Builder()
+                .url("$cleanBase/api/oauth/instagram/refresh")
+                .addHeader("Authorization", "Bearer $currentAccessToken")
+                .post("{}".toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("Instagram token refresh failed (HTTP ${response.code}). Please reconnect Instagram.")
+                    )
+                }
+                val json = JSONObject(body)
+                val token = json.optString("access_token")
+                if (token.isBlank()) {
+                    return@withContext Result.failure(
+                        IOException("Backend refresh response did not include an access token.")
+                    )
+                }
+                val expiresIn = json.optLong("expires_in", 5_184_000L)
+                val bundle = InMemoryTokenBundle(
+                    accessToken = token,
+                    expiresAtEpochMs = System.currentTimeMillis() + expiresIn * 1000L,
+                    username = existingUsername,
+                    expiryLabel = json.optString("expires_at_label").ifBlank { null }
+                )
+                InMemoryTokenStore.instagramToken = bundle
+                Result.success(bundle)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Instagram backend token refresh failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Best-effort backend revoke signal when disconnecting Instagram.
+     */
+    suspend fun revokeInstagramTokenViaBackend(
+        backendBaseUrl: String,
+        currentAccessToken: String?
+    ) = withContext(Dispatchers.IO) {
+        val cleanBase = backendBaseUrl.trim().trimEnd('/')
+        if (!cleanBase.startsWith("https://") || currentAccessToken.isNullOrBlank()) return@withContext
+        try {
+            val request = Request.Builder()
+                .url("$cleanBase/api/oauth/instagram/revoke")
+                .addHeader("Authorization", "Bearer $currentAccessToken")
+                .post("{}".toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "Instagram backend revoke returned HTTP ${response.code}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Instagram backend revoke warning: ${e.message}")
         }
     }
 }

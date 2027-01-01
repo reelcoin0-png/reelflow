@@ -119,6 +119,28 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    suspend fun getProfileOnce(expectedUid: String): UserProfile? {
+        require(expectedUid.isNotBlank()) { "User ID must not be blank" }
+        val snap = db.collection("users").document(expectedUid).get().await()
+        return snap.toObject(
+            UserProfile::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        )
+    }
+
+    suspend fun listVideosOnce(expectedUid: String, limit: Long = 50L): List<VideoPipelineItem> {
+        require(expectedUid.isNotBlank()) { "User ID must not be blank" }
+        val snap = db.collection("users").document(expectedUid).collection("videos")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(limit)
+            .get()
+            .await()
+        return snap.toObjects(
+            VideoPipelineItem::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        )
+    }
+
     suspend fun ensureUserProfile(
         email: String,
         displayName: String,
