@@ -41,6 +41,10 @@ jobs:
             echo "ERROR: Missing GitHub Secret RELEASE_KEY_PASSWORD"
             MISSING=1
           fi
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: app/google-services.json is missing. Download the real file from Firebase Console for com.aistudio.reelsflow.vqkrmx before building a release APK/AAB."
+            MISSING=1
+          fi
           if [ "$MISSING" -ne 0 ]; then
             echo "Add these secrets in GitHub Repo -> Settings -> Secrets and variables -> Actions."
             echo "Note: Keystore key alias must be 'upload' to match app/build.gradle.kts."

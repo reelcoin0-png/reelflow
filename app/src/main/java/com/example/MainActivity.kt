@@ -88,6 +88,7 @@ import com.example.core.auth.YouTubeAuthLaunchResult
 import com.example.core.auth.YouTubeAuthorizationManager
 import com.example.core.auth.findActivity
 import com.example.core.auth.signOutFromGoogle
+import com.example.core.firebase.FirebaseConfigGuard
 import com.example.core.firebase.configureAppCheck
 import com.example.core.network.InMemoryTokenStore
 import com.example.core.notifications.NotificationHelper
@@ -97,6 +98,7 @@ import com.example.ui.components.GlassBackdrop
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DiscoverScreen
+import com.example.ui.screens.FirebaseSetupRequiredScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PipelineDetailScreen
 import com.example.ui.screens.SettingsScreen
@@ -130,8 +132,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Mandatory App Check init with launch intent BEFORE setContent/ViewModels/Firebase calls
-        configureAppCheck(this, intent)
+        // STEP 1: Verify real Firebase config before initializing App Check or accessing Firebase.auth
+        val firebaseStatus = FirebaseConfigGuard.checkStatus(this)
+        if (firebaseStatus.firebaseInitialized) {
+            configureAppCheck(this, intent)
+        }
         InMemoryTokenStore.init(applicationContext)
         NotificationHelper.ensureChannels(this)
         handleIncomingOAuthIntent(intent)
@@ -146,47 +151,51 @@ class MainActivity : ComponentActivity() {
             val oauthCallback by pendingOAuthCallback.collectAsStateWithLifecycle()
 
             ReelsFlowTheme(themeMode = localSettings.themeMode) {
-                var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-                DisposableEffect(Unit) {
-                    val listener = FirebaseAuth.AuthStateListener { auth ->
-                        currentUser = auth.currentUser
-                    }
-                    Firebase.auth.addAuthStateListener(listener)
-                    onDispose { Firebase.auth.removeAuthStateListener(listener) }
-                }
-
-                if (currentUser == null) {
-                    AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+                if (!firebaseStatus.isReady) {
+                    FirebaseSetupRequiredScreen(status = firebaseStatus)
                 } else {
-                    val uid = currentUser!!.uid
-                    key(uid) {
-                        val vm: MainViewModel = viewModel(
-                            key = uid,
-                            factory = object : ViewModelProvider.Factory {
-                                @Suppress("UNCHECKED_CAST")
-                                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                                    return MainViewModel(
-                                        application = applicationContext as Application,
-                                        currentUserId = uid
-                                    ) as T
+                    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+                    DisposableEffect(Unit) {
+                        val listener = FirebaseAuth.AuthStateListener { auth ->
+                            currentUser = auth.currentUser
+                        }
+                        Firebase.auth.addAuthStateListener(listener)
+                        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+                    }
+
+                    if (currentUser == null) {
+                        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+                    } else {
+                        val uid = currentUser!!.uid
+                        key(uid) {
+                            val vm: MainViewModel = viewModel(
+                                key = uid,
+                                factory = object : ViewModelProvider.Factory {
+                                    @Suppress("UNCHECKED_CAST")
+                                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                                        return MainViewModel(
+                                            application = applicationContext as Application,
+                                            currentUserId = uid
+                                        ) as T
+                                    }
+                                }
+                            )
+
+                            LaunchedEffect(oauthCallback) {
+                                oauthCallback?.let { cb ->
+                                    vm.handleOAuthCallback(cb)
+                                    pendingOAuthCallback.value = null
                                 }
                             }
-                        )
 
-                        LaunchedEffect(oauthCallback) {
-                            oauthCallback?.let { cb ->
-                                vm.handleOAuthCallback(cb)
-                                pendingOAuthCallback.value = null
-                            }
+                            ReelsFlowAppShell(
+                                viewModel = vm,
+                                onSignOut = {
+                                    vm.prepareSignOut()
+                                    currentUser = null
+                                }
+                            )
                         }
-
-                        ReelsFlowAppShell(
-                            viewModel = vm,
-                            onSignOut = {
-                                vm.prepareSignOut()
-                                currentUser = null
-                            }
-                        )
                     }
                 }
             }

@@ -47,6 +47,10 @@ class AutomationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (!com.example.core.firebase.FirebaseConfigGuard.checkStatus(applicationContext).isReady) {
+            Log.w(TAG, "Skipping scheduled run: Firebase config is missing.")
+            return Result.success()
+        }
         val currentUser = Firebase.auth.currentUser
         if (currentUser == null) {
             Log.i(TAG, "Skipping scheduled run: no authenticated Google session.")
