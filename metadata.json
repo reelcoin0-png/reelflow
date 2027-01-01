@@ -1,0 +1,6 @@
+{
+  "name": "ReelsFlow",
+  "description": "Discover trending short-form videos, analyze authorized content with Gemini AI, verify ownership and licensing, generate YouTube Shorts metadata, and automate publishing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,237 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPrivacy(p) {
+      return p in ['private', 'unlisted', 'public'];
+    }
+
+    function isValidSource(s) {
+      return s in ['LOCAL_DEVICE', 'CAMERA_CAPTURE', 'YOUTUBE_TRENDING', 'INSTAGRAM_OFFICIAL', 'MANUAL_URL'];
+    }
+
+    function isValidPermissionStatus(p) {
+      return p in ['UNVERIFIED', 'OWNED_CONFIRMED', 'LICENSED_CONFIRMED', 'RESTRICTED_BLOCKED'];
+    }
+
+    function isValidVideoStatus(s) {
+      return s in ['DISCOVERED', 'ANALYZING', 'ANALYZED', 'APPROVED', 'QUEUED', 'UPLOADING', 'UPLOADED', 'FAILED', 'BLOCKED'];
+    }
+
+    function isValidSeverity(s) {
+      return s in ['INFO', 'SUCCESS', 'WARNING', 'ERROR'];
+    }
+
+    // --- Entity Validators ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 100 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        data.googleConnected is bool &&
+        data.youtubeConnected is bool &&
+        (!('youtubeChannelId' in data) || (data.youtubeChannelId is string && data.youtubeChannelId.size() <= 128)) &&
+        (!('youtubeChannelName' in data) || (data.youtubeChannelName is string && data.youtubeChannelName.size() <= 150)) &&
+        (!('youtubeChannelThumb' in data) || (data.youtubeChannelThumb is string && data.youtubeChannelThumb.size() <= 500)) &&
+        data.instagramConnected is bool &&
+        (!('instagramUsername' in data) || (data.instagramUsername is string && data.instagramUsername.size() <= 100)) &&
+        (!('instagramTokenExpiryLabel' in data) || (data.instagramTokenExpiryLabel is string && data.instagramTokenExpiryLabel.size() <= 100)) &&
+        data.automationEnabled is bool &&
+        data.automationPaused is bool &&
+        data.manualApprovalRequired is bool &&
+        isValidPrivacy(data.defaultPrivacy) &&
+        data.defaultCategoryId is string && data.defaultCategoryId.size() <= 32 &&
+        data.lastActivityMessage is string && data.lastActivityMessage.size() <= 300 &&
+        (!('lastActivityAt' in data) || (data.lastActivityAt is timestamp && data.lastActivityAt <= request.time)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVideoItem(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+        isValidSource(data.source) &&
+        data.creatorName is string && data.creatorName.size() <= 120 &&
+        (!('originalUrl' in data) || (data.originalUrl is string && data.originalUrl.size() <= 500)) &&
+        (!('localUriString' in data) || (data.localUriString is string && data.localUriString.size() <= 600)) &&
+        (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 500)) &&
+        data.category is string && data.category.size() <= 60 &&
+        data.language is string && data.language.size() <= 40 &&
+        data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 3600 &&
+        data.viewCount is int && data.viewCount >= 0 &&
+        data.likeCount is int && data.likeCount >= 0 &&
+        isValidPermissionStatus(data.permissionStatus) &&
+        data.ownershipConfirmed is bool &&
+        data.hasThirdPartyMusic is bool &&
+        data.hasThirdPartyFootage is bool &&
+        data.licenseNotes is string && data.licenseNotes.size() <= 500 &&
+        isValidVideoStatus(data.status) &&
+        data.aiTopic is string && data.aiTopic.size() <= 120 &&
+        data.aiCategory is string && data.aiCategory.size() <= 80 &&
+        data.aiLanguage is string && data.aiLanguage.size() <= 60 &&
+        data.aiQualityScore is int && data.aiQualityScore >= 0 && data.aiQualityScore <= 100 &&
+        data.aiSuitability is string && data.aiSuitability.size() <= 80 &&
+        data.aiDuplicateRisk is string && data.aiDuplicateRisk.size() <= 80 &&
+        data.aiCopyrightRisk is string && data.aiCopyrightRisk.size() <= 80 &&
+        data.aiAudioSummary is string && data.aiAudioSummary.size() <= 400 &&
+        data.aiAnalysisNotes is string && data.aiAnalysisNotes.size() <= 1500 &&
+        data.generatedTitle is string && data.generatedTitle.size() <= 120 &&
+        data.generatedDescription is string && data.generatedDescription.size() <= 2000 &&
+        data.generatedHashtags is string && data.generatedHashtags.size() <= 500 &&
+        data.generatedKeywords is string && data.generatedKeywords.size() <= 500 &&
+        data.generatedCategory is string && data.generatedCategory.size() <= 80 &&
+        isValidPrivacy(data.youtubePrivacy) &&
+        data.youtubeVideoId is string && data.youtubeVideoId.size() <= 64 &&
+        data.uploadProgress is int && data.uploadProgress >= 0 && data.uploadProgress <= 100 &&
+        data.errorMessage is string && data.errorMessage.size() <= 600 &&
+        data.discoveredAt is timestamp && data.discoveredAt <= request.time &&
+        (!('uploadedAt' in data) || (data.uploadedAt is timestamp && data.uploadedAt <= request.time)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAutomationLog(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 60 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+        isValidSeverity(data.severity) &&
+        (!('videoTitle' in data) || (data.videoTitle is string && data.videoTitle.size() <= 150)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'email', 'displayName', 'googleConnected',
+          'youtubeConnected', 'instagramConnected', 'automationEnabled',
+          'automationPaused', 'manualApprovalRequired', 'defaultPrivacy',
+          'defaultCategoryId', 'lastActivityMessage', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'email', 'displayName', 'photoUrl', 'googleConnected',
+          'youtubeConnected', 'youtubeChannelId', 'youtubeChannelName', 'youtubeChannelThumb',
+          'instagramConnected', 'instagramUsername', 'instagramTokenExpiryLabel',
+          'automationEnabled', 'automationPaused', 'manualApprovalRequired',
+          'defaultPrivacy', 'defaultCategoryId', 'lastActivityMessage', 'lastActivityAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'photoUrl', 'googleConnected',
+          'youtubeConnected', 'youtubeChannelId', 'youtubeChannelName', 'youtubeChannelThumb',
+          'instagramConnected', 'instagramUsername', 'instagramTokenExpiryLabel',
+          'automationEnabled', 'automationPaused', 'manualApprovalRequired',
+          'defaultPrivacy', 'defaultCategoryId', 'lastActivityMessage', 'lastActivityAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Video Pipeline Items subcollection (owner isolated via path wildcard)
+      match /videos/{videoId} {
+        allow get: if isOwner(userId) && isValidId(videoId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(videoId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'source', 'creatorName', 'category', 'language',
+            'durationSeconds', 'viewCount', 'likeCount', 'permissionStatus',
+            'ownershipConfirmed', 'hasThirdPartyMusic', 'hasThirdPartyFootage',
+            'licenseNotes', 'status', 'aiTopic', 'aiCategory', 'aiLanguage',
+            'aiQualityScore', 'aiSuitability', 'aiDuplicateRisk', 'aiCopyrightRisk',
+            'aiAudioSummary', 'aiAnalysisNotes', 'generatedTitle',
+            'generatedDescription', 'generatedHashtags', 'generatedKeywords',
+            'generatedCategory', 'youtubePrivacy', 'youtubeVideoId',
+            'uploadProgress', 'errorMessage', 'discoveredAt', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'source', 'creatorName', 'originalUrl', 'localUriString',
+            'thumbnailUrl', 'category', 'language', 'durationSeconds', 'viewCount',
+            'likeCount', 'permissionStatus', 'ownershipConfirmed', 'hasThirdPartyMusic',
+            'hasThirdPartyFootage', 'licenseNotes', 'status', 'aiTopic', 'aiCategory',
+            'aiLanguage', 'aiQualityScore', 'aiSuitability', 'aiDuplicateRisk',
+            'aiCopyrightRisk', 'aiAudioSummary', 'aiAnalysisNotes', 'generatedTitle',
+            'generatedDescription', 'generatedHashtags', 'generatedKeywords',
+            'generatedCategory', 'youtubePrivacy', 'youtubeVideoId', 'uploadProgress',
+            'errorMessage', 'discoveredAt', 'uploadedAt', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidVideoItem(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(videoId) &&
+          isValidVideoItem(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().discoveredAt == existing().discoveredAt &&
+          existing().status != 'UPLOADED' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'creatorName', 'originalUrl', 'localUriString', 'thumbnailUrl',
+            'category', 'language', 'durationSeconds', 'viewCount', 'likeCount',
+            'permissionStatus', 'ownershipConfirmed', 'hasThirdPartyMusic',
+            'hasThirdPartyFootage', 'licenseNotes', 'status', 'aiTopic', 'aiCategory',
+            'aiLanguage', 'aiQualityScore', 'aiSuitability', 'aiDuplicateRisk',
+            'aiCopyrightRisk', 'aiAudioSummary', 'aiAnalysisNotes', 'generatedTitle',
+            'generatedDescription', 'generatedHashtags', 'generatedKeywords',
+            'generatedCategory', 'youtubePrivacy', 'youtubeVideoId', 'uploadProgress',
+            'errorMessage', 'uploadedAt', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(videoId);
+      }
+
+      // Automation Logs subcollection (append-only per user, deletable on account cleanup)
+      match /logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(logId) &&
+          incoming().keys().hasAll(['userId', 'eventType', 'message', 'severity', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'eventType', 'message', 'severity', 'videoTitle', 'createdAt']) &&
+          isValidAutomationLog(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+    }
+  }
+}

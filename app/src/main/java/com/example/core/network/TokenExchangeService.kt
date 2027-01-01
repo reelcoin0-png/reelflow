@@ -1,0 +1,167 @@
+package com.example.core.network
+
+import android.util.Log
+import com.example.core.auth.OAuthConstants
+import com.example.core.auth.PendingOAuthSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+private const val TAG = "TokenExchangeService"
+
+data class InMemoryTokenBundle(
+    val accessToken: String,
+    val expiresAtEpochMs: Long,
+    val scope: String = "",
+    val username: String? = null,
+    val expiryLabel: String? = null
+) {
+    val isExpired: Boolean
+        get() = System.currentTimeMillis() >= expiresAtEpochMs - 60_000L
+}
+
+/**
+ * In-memory token holder. Refresh tokens and client secrets are NEVER embedded in the APK
+ * or persisted in plaintext on device.
+ */
+object InMemoryTokenStore {
+    @Volatile
+    var youTubeToken: InMemoryTokenBundle? = null
+
+    @Volatile
+    var instagramToken: InMemoryTokenBundle? = null
+
+    fun clearAll() {
+        youTubeToken = null
+        instagramToken = null
+    }
+}
+
+class TokenExchangeService {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * Exchanges an authorization code using RFC 7636 PKCE (public native Android client, no client secret).
+     */
+    suspend fun exchangeYouTubeCodeWithPkce(
+        code: String,
+        session: PendingOAuthSession
+    ): Result<InMemoryTokenBundle> = withContext(Dispatchers.IO) {
+        try {
+            val form = FormBody.Builder()
+                .add("client_id", session.clientId)
+                .add("code", code)
+                .add("code_verifier", session.codeVerifier)
+                .add("grant_type", "authorization_code")
+                .add("redirect_uri", session.redirectUri)
+                .build()
+            val request = Request.Builder()
+                .url(OAuthConstants.GOOGLE_TOKEN_ENDPOINT)
+                .post(form)
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errDesc = try {
+                        JSONObject(body).optString("error_description")
+                            .ifBlank { JSONObject(body).optString("error") }
+                    } catch (_: Exception) { "" }
+                    return@withContext Result.failure(
+                        IOException(
+                            "Google OAuth token exchange failed (${response.code}): ${
+                                errDesc.ifBlank { "check Android/Web OAuth client configuration." }
+                            }"
+                        )
+                    )
+                }
+                val json = JSONObject(body)
+                val accessToken = json.optString("access_token")
+                if (accessToken.isBlank()) {
+                    return@withContext Result.failure(
+                        IOException("OAuth response did not include an access token.")
+                    )
+                }
+                val expiresIn = json.optLong("expires_in", 3600L)
+                val bundle = InMemoryTokenBundle(
+                    accessToken = accessToken,
+                    expiresAtEpochMs = System.currentTimeMillis() + expiresIn * 1000L,
+                    scope = json.optString("scope")
+                )
+                InMemoryTokenStore.youTubeToken = bundle
+                Result.success(bundle)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "YouTube PKCE token exchange failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Exchanges Meta/Instagram authorization code ONLY via a user-configured HTTPS backend endpoint
+     * so Meta App Secrets never enter the Android APK.
+     */
+    suspend fun exchangeInstagramCodeViaBackend(
+        backendBaseUrl: String,
+        code: String,
+        redirectUri: String,
+        state: String
+    ): Result<InMemoryTokenBundle> = withContext(Dispatchers.IO) {
+        val cleanBase = backendBaseUrl.trim().trimEnd('/')
+        if (!cleanBase.startsWith("https://")) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "Instagram token exchange requires a secure HTTPS backend URL (Settings → API Integrations) so your Meta App Secret is never stored in the APK."
+                )
+            )
+        }
+        try {
+            val payload = JSONObject().apply {
+                put("code", code)
+                put("redirectUri", redirectUri)
+                put("state", state)
+            }
+            val request = Request.Builder()
+                .url("$cleanBase/api/oauth/instagram/exchange")
+                .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("Backend Instagram token exchange returned HTTP ${response.code}.")
+                    )
+                }
+                val json = JSONObject(body)
+                val token = json.optString("access_token")
+                if (token.isBlank()) {
+                    return@withContext Result.failure(
+                        IOException("Backend response did not include an Instagram access token.")
+                    )
+                }
+                val expiresIn = json.optLong("expires_in", 3600L)
+                val bundle = InMemoryTokenBundle(
+                    accessToken = token,
+                    expiresAtEpochMs = System.currentTimeMillis() + expiresIn * 1000L,
+                    username = json.optString("username").ifBlank { null },
+                    expiryLabel = json.optString("expires_at_label").ifBlank { null }
+                )
+                InMemoryTokenStore.instagramToken = bundle
+                Result.success(bundle)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Instagram backend token exchange failed", e)
+            Result.failure(e)
+        }
+    }
+}

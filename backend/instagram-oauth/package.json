@@ -1,0 +1,15 @@
+{
+  "name": "reelsflow-instagram-oauth-backend",
+  "version": "1.0.0",
+  "description": "Secure HTTPS token-exchange backend for ReelsFlow official Meta Instagram OAuth. Keeps META_APP_SECRET strictly server-side.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
