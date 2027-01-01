@@ -47,19 +47,31 @@ jobs:
           fi
           echo "Using Android SDK at $SDK_DIR"
 
-      - name: Generate temporary debug keystore
+      - name: Restore or generate debug keystore
         shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair \
-            -keystore debug.keystore \
-            -storepass android \
-            -keypass android \
-            -alias androiddebugkey \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -noprompt
+          if [ -f debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from repo debug.keystore.base64 (matches google-services.json SHA-1)."
+            tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "Restoring debug.keystore from GitHub Secret DEBUG_KEYSTORE_BASE64."
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > debug.keystore
+          else
+            echo "::warning::debug.keystore.base64 and DEBUG_KEYSTORE_BASE64 secret are missing. Generating a temporary debug keystore — Google Sign-In and YouTube OAuth will fail until you register the printed SHA-1 in Firebase Console!"
+            keytool -genkeypair \
+              -keystore debug.keystore \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -noprompt
+          fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
       - name: Check Firebase google-services.json presence
         shell: bash
