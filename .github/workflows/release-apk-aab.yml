@@ -74,7 +74,7 @@ jobs:
 
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses < <(yes)
           if [ ! -f "$SDK_DIR/platforms/android-37/android.jar" ]; then
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-37"
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --channel=3 "platforms;android-37"
           fi
           test -f "$SDK_DIR/platforms/android-37/android.jar" || {
             echo "ERROR: Android SDK platform API 37 is unavailable."
