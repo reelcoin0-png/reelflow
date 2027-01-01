@@ -40,27 +40,42 @@ jobs:
               break
             fi
           done
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          else
-            echo "WARN: sdkmanager not found; continuing with pre-installed SDK."
-          fi
-          echo "Using Android SDK at $SDK_DIR"
-
-      - name: Restore debug keystore from debug.keystore.base64
-        shell: bash
-        run: |
-          if [ ! -f debug.keystore.base64 ]; then
-            echo "ERROR: debug.keystore.base64 is missing from the repository root."
-            ls -la
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: Android SDK manager not found under $SDK_DIR"
             exit 1
           fi
-          tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
-          ls -lh debug.keystore
+
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses < <(yes)
+          if [ ! -f "$SDK_DIR/platforms/android-37/android.jar" ]; then
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-37"
+          fi
+          test -f "$SDK_DIR/platforms/android-37/android.jar" || {
+            echo "ERROR: Android SDK platform API 37 is unavailable."
+            exit 1
+          }
+          echo "Using Android SDK at $SDK_DIR"
+
+      - name: Generate temporary debug keystore
+        shell: bash
+        run: |
+          keytool -genkeypair \
+            -keystore debug.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -noprompt
 
       - name: Make gradlew executable
         shell: bash
         run: chmod +x ./gradlew
+
+      - name: Run unit tests
+        shell: bash
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug APK
         shell: bash
