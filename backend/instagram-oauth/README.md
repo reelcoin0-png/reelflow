@@ -17,18 +17,20 @@ Meta requires your `META_APP_SECRET` to stay strictly on a secure HTTPS server (
 ### Step A: Meta Developer Portal
 1. Create a Meta App (Business type) at `https://developers.facebook.com/`.
 2. Add the **Instagram** product (**Instagram API with Instagram Login**).
-3. Add redirect URI: `reelsflow://oauth/instagram`.
-4. Copy your **Instagram App ID** and **Instagram App Secret**.
-5. Request / enable `instagram_business_basic` and add your Instagram Business/Creator account as a Tester.
+3. First deploy this backend (Step B) to get your HTTPS URL (e.g. `https://your-service.run.app`).
+4. In Meta's **Valid OAuth Redirect URIs**, add: `https://your-service.run.app/api/oauth/instagram/callback`
+   *(Meta rejects custom schemes like `reelsflow://...`; this backend's `/api/oauth/instagram/callback` route securely forwards the login back to the app).*
+5. Copy your **Instagram App ID** and **Instagram App Secret**.
+6. Request / enable `instagram_business_basic` and add your Instagram Business/Creator account as a Tester.
 
 ### Step B: Deploy This Backend (`/backend/instagram-oauth`)
 Deploy this folder to **Google Cloud Run**, **Render**, or **Railway** with environment variables:
 - `META_APP_ID` = your Instagram App ID
 - `META_APP_SECRET` = your Instagram App Secret (kept server-side only)
-- `ALLOWED_REDIRECT_URIS` = `reelsflow://oauth/instagram`
+- `ALLOWED_REDIRECT_URIS` = `https://your-service.run.app/api/oauth/instagram/callback`
 
 ### Step C: Connect in ReelsFlow App
 1. Open **Settings → Connected Accounts & OAuth**.
 2. Enter your **Meta / Instagram App ID** and your deployed **HTTPS backend URL** (e.g. `https://your-service.run.app`).
-3. Tap **Save OAuth Configuration**, then tap **Connect Instagram**.
+3. Tap **Save OAuth Configuration** (or tap **Connect Instagram** directly — it saves automatically).
 4. After login, open **Discover → My Instagram Reels** to load and import your own authorized Instagram videos into the AI Analyzer & YouTube Shorts pipeline.

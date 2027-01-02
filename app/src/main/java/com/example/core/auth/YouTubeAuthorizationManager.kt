@@ -149,7 +149,7 @@ object YouTubeAuthorizationManager {
     private fun friendlyAuthError(e: ApiException): String {
         return when (e.statusCode) {
             10 -> "Google OAuth configuration error (DEVELOPER_ERROR). Verify package name & SHA-1 are registered and YouTube Data API v3 is enabled."
-            16 -> "Authorization cancelled or account not allowed."
+            16 -> "YouTube authorization denied or blocked by Google consent screen. Add this Gmail under Google Cloud Console (gen-lang-client-0578789862 → OAuth consent screen → Audience → Test users) or Publish & verify the app."
             7 -> "Network unavailable. Check your internet connection."
             else -> "YouTube authorization error (${e.statusCode}): ${e.localizedMessage ?: "Ensure YouTube Data API v3 & youtube.upload scope are enabled in Google Cloud Console."}"
         }

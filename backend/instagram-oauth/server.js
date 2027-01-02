@@ -17,12 +17,34 @@ app.use((req, res, next) => {
 
 const META_APP_ID = (process.env.META_APP_ID || "").trim();
 const META_APP_SECRET = (process.env.META_APP_SECRET || "").trim();
+const APP_DEEP_LINK = "reelsflow://oauth/instagram";
 const ALLOWED_REDIRECT_URIS = new Set(
-  (process.env.ALLOWED_REDIRECT_URIS || "reelsflow://oauth/instagram")
+  (process.env.ALLOWED_REDIRECT_URIS || APP_DEEP_LINK)
     .split(",")
     .map((u) => u.trim())
     .filter(Boolean)
 );
+
+function isAllowedRedirectUri(uri, req) {
+  const clean = uri.trim();
+  if (ALLOWED_REDIRECT_URIS.has(clean)) return true;
+  // Also allow this server's own HTTPS callback bridge URL (required by Meta Developer Portal)
+  const host = (req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  if (host) {
+    const selfHttpsCallback = `https://${host}/api/oauth/instagram/callback`;
+    if (clean === selfHttpsCallback) return true;
+  }
+  return false;
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function requireMetaConfig(res) {
   if (!META_APP_ID || !META_APP_SECRET) {
@@ -44,6 +66,50 @@ app.get("/health", (_req, res) => {
 });
 
 /**
+ * GET /api/oauth/instagram/callback
+ * Meta Developer Portal strictly requires an HTTPS Valid OAuth Redirect URI.
+ * This bridge receives Meta's callback and forwards code/state (or error) to the Android app deep link.
+ */
+app.get("/api/oauth/instagram/callback", (req, res) => {
+  const rawCode = typeof req.query.code === "string" ? req.query.code.trim().replace(/#_$/, "") : "";
+  const state = typeof req.query.state === "string" ? req.query.state.trim() : "";
+  const error = typeof req.query.error === "string" ? req.query.error.trim() : "";
+  const errorDesc = typeof req.query.error_description === "string" ? req.query.error_description.trim() : "";
+
+  const params = new URLSearchParams();
+  if (error) {
+    params.set("error", error);
+    if (errorDesc) params.set("error_description", errorDesc);
+  } else if (rawCode) {
+    params.set("code", rawCode);
+  } else {
+    params.set("error", "missing_code");
+    params.set("error_description", "Meta did not return an authorization code.");
+  }
+  if (state) params.set("state", state);
+
+  const deepLink = `${APP_DEEP_LINK}?${params.toString()}`;
+  const safeDeepLink = escapeHtml(deepLink);
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  return res.status(200).send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Returning to ReelsFlow</title>
+  <meta http-equiv="refresh" content="0;url=${safeDeepLink}" />
+</head>
+<body style="font-family:sans-serif;background:#0b0b0c;color:#f5f5f5;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
+  <div>
+    <h2 style="margin-bottom:12px;">Returning to ReelsFlow...</h2>
+    <p style="color:#a1a1aa;margin-bottom:20px;">If the app does not open automatically, tap the button below.</p>
+    <a href="${safeDeepLink}" style="display:inline-block;padding:12px 20px;border-radius:12px;background:#ffffff;color:#0b0b0c;text-decoration:none;font-weight:700;">Open ReelsFlow</a>
+  </div>
+</body>
+</html>`);
+});
+
+/**
  * POST /api/oauth/instagram/exchange
  * Body: { code: string, redirectUri: string, state: string }
  * Exchanges official Meta authorization code for a short-lived token,
@@ -54,10 +120,11 @@ app.post("/api/oauth/instagram/exchange", async (req, res) => {
   if (!requireMetaConfig(res)) return;
 
   const { code, redirectUri, state } = req.body || {};
-  if (typeof code !== "string" || code.trim().length < 5 || code.length > 2048) {
+  const cleanCode = typeof code === "string" ? code.trim().replace(/#_$/, "") : "";
+  if (cleanCode.length < 5 || cleanCode.length > 2048) {
     return res.status(400).json({ error: "invalid_code", message: "Missing or invalid authorization code." });
   }
-  if (typeof redirectUri !== "string" || !ALLOWED_REDIRECT_URIS.has(redirectUri.trim())) {
+  if (typeof redirectUri !== "string" || !isAllowedRedirectUri(redirectUri, req)) {
     return res.status(400).json({ error: "invalid_redirect_uri", message: "Redirect URI is not allowlisted." });
   }
   if (typeof state !== "string" || state.trim().length < 8 || state.length > 256) {
@@ -71,7 +138,7 @@ app.post("/api/oauth/instagram/exchange", async (req, res) => {
       client_secret: META_APP_SECRET,
       grant_type: "authorization_code",
       redirect_uri: redirectUri.trim(),
-      code: code.trim(),
+      code: cleanCode,
     });
 
     const shortResp = await fetch("https://api.instagram.com/oauth/access_token", {

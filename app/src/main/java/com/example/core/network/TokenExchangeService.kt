@@ -158,8 +158,9 @@ class TokenExchangeService {
             )
         }
         try {
+            val cleanCode = code.trim().removeSuffix("#_")
             val payload = JSONObject().apply {
-                put("code", code)
+                put("code", cleanCode)
                 put("redirectUri", redirectUri)
                 put("state", state)
             }
@@ -170,8 +171,15 @@ class TokenExchangeService {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    val serverMsg = try {
+                        JSONObject(body).optString("message")
+                            .ifBlank { JSONObject(body).optString("error") }
+                    } catch (_: Exception) { "" }
                     return@withContext Result.failure(
-                        IOException("Backend Instagram token exchange returned HTTP ${response.code}.")
+                        IOException(
+                            "Backend Instagram token exchange returned HTTP ${response.code}" +
+                                if (serverMsg.isNotBlank()) ": $serverMsg" else "."
+                        )
                     )
                 }
                 val json = JSONObject(body)

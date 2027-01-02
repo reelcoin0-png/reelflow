@@ -1,5 +1,9 @@
 package com.example
 
+import androidx.credentials.exceptions.NoCredentialException
+import com.example.core.auth.OAuthBrowserManager
+import com.example.core.auth.OAuthConstants
+import com.example.core.auth.formatGoogleAuthError
 import com.example.core.java.HashtagSanitizer
 import com.example.core.java.YouTubeQuotaCalculator
 import com.example.core.network.InMemoryTokenBundle
@@ -104,5 +108,26 @@ class ReelsFlowLogicTest {
         assertEquals(6, YouTubeQuotaCalculator.estimateRemainingUploads(0))
         assertEquals(5, YouTubeQuotaCalculator.estimateRemainingUploads(YouTubeQuotaCalculator.COST_VIDEO_UPLOAD))
         assertEquals(0, YouTubeQuotaCalculator.estimateRemainingUploads(10_500))
+    }
+
+    @Test
+    fun formatGoogleAuthError_explainsSha1AndNoCredentialClearly() {
+        val shaError = formatGoogleAuthError(RuntimeException("28444: Developer console is not set up correctly"))
+        assertTrue(shaError.contains("SHA-1"))
+
+        val noCredError = formatGoogleAuthError(NoCredentialException("No credentials available"))
+        assertTrue(noCredError.contains("No Google account"))
+
+        val networkError = formatGoogleAuthError(RuntimeException("Network error occurred"))
+        assertTrue(networkError.contains("Network error"))
+    }
+
+    @Test
+    fun buildInstagramRedirectUri_usesHttpsCallbackBridge() {
+        val httpsUri = OAuthBrowserManager.buildInstagramRedirectUri("https://reelsflow-oauth.run.app/")
+        assertEquals("https://reelsflow-oauth.run.app/api/oauth/instagram/callback", httpsUri)
+
+        val fallbackUri = OAuthBrowserManager.buildInstagramRedirectUri("http://insecure.example.com")
+        assertEquals(OAuthConstants.INSTAGRAM_REDIRECT_URI, fallbackUri)
     }
 }

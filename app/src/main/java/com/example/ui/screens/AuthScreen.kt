@@ -36,6 +36,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,20 +64,39 @@ import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalGlassTokens
 
 @Composable
-fun AuthScreen(onAuthSuccess: () -> Unit) {
+fun AuthScreen(
+    onAuthSuccess: () -> Unit,
+    onSkip: (() -> Unit)? = null,
+    allowAccountPickerFallback: Boolean = true
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
+    var isAutoChecking by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(allowAccountPickerFallback) {
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = { },
-            scope = scope
+            onAuthSuccess = {
+                isAutoChecking = false
+                onAuthSuccess()
+            },
+            onUnauthenticated = {
+                isAutoChecking = false
+            },
+            scope = scope,
+            allowAccountPickerFallback = allowAccountPickerFallback,
+            onAutoSignInStarted = {
+                isAutoChecking = true
+            },
+            onAuthError = { msg ->
+                isAutoChecking = false
+                isLoading = false
+                errorMessage = msg
+            }
         )
     }
 
@@ -186,6 +206,25 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
 
                 Spacer(modifier = Modifier.height(24.dp))
 
+                if (isAutoChecking && !isLoading) {
+                    Row(
+                        modifier = Modifier.padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            strokeWidth = 1.75.dp
+                        )
+                        Text(
+                            text = "Checking phone Google account...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 if (errorMessage != null) {
                     GlassCard(
                         modifier = Modifier
@@ -263,6 +302,24 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                     }
                 }
 
+                if (onSkip != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onSkip,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("skip_signin_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = "SKIP FOR NOW · OPEN APP",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
@@ -276,9 +333,14 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "YouTube upload permission is requested separately after login.",
+                        text = if (onSkip != null) {
+                            "You can sign in with Google or connect Instagram anytime inside the app."
+                        } else {
+                            "YouTube upload permission is requested separately after login."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                 }
             }

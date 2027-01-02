@@ -87,6 +87,7 @@ import com.example.core.auth.OAuthCallbackResult
 import com.example.core.auth.YouTubeAuthLaunchResult
 import com.example.core.auth.YouTubeAuthorizationManager
 import com.example.core.auth.findActivity
+import com.example.core.auth.onGoogleSignInClicked
 import com.example.core.auth.signOutFromGoogle
 import com.example.core.firebase.FirebaseConfigGuard
 import com.example.core.firebase.configureAppCheck
@@ -155,21 +156,39 @@ class MainActivity : ComponentActivity() {
                     FirebaseSetupRequiredScreen(status = firebaseStatus)
                 } else {
                     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+                    var continueAsGuest by remember { mutableStateOf(false) }
+                    var skipAutoPromptOnce by remember { mutableStateOf(false) }
                     DisposableEffect(Unit) {
                         val listener = FirebaseAuth.AuthStateListener { auth ->
                             currentUser = auth.currentUser
+                            if (auth.currentUser != null) {
+                                continueAsGuest = false
+                                skipAutoPromptOnce = false
+                            }
                         }
                         Firebase.auth.addAuthStateListener(listener)
                         onDispose { Firebase.auth.removeAuthStateListener(listener) }
                     }
 
-                    if (currentUser == null) {
-                        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+                    if (currentUser == null && !continueAsGuest) {
+                        AuthScreen(
+                            onAuthSuccess = {
+                                skipAutoPromptOnce = false
+                                continueAsGuest = false
+                                currentUser = Firebase.auth.currentUser
+                            },
+                            onSkip = {
+                                skipAutoPromptOnce = true
+                                continueAsGuest = true
+                            },
+                            allowAccountPickerFallback = !skipAutoPromptOnce
+                        )
                     } else {
-                        val uid = currentUser!!.uid
-                        key(uid) {
+                        val uid = currentUser?.uid.orEmpty()
+                        val sessionKey = uid.ifBlank { "guest" }
+                        key(sessionKey) {
                             val vm: MainViewModel = viewModel(
-                                key = uid,
+                                key = sessionKey,
                                 factory = object : ViewModelProvider.Factory {
                                     @Suppress("UNCHECKED_CAST")
                                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -190,8 +209,16 @@ class MainActivity : ComponentActivity() {
 
                             ReelsFlowAppShell(
                                 viewModel = vm,
+                                isGuestMode = uid.isBlank(),
+                                onGoogleAuthSuccess = {
+                                    skipAutoPromptOnce = false
+                                    continueAsGuest = false
+                                    currentUser = Firebase.auth.currentUser
+                                },
                                 onSignOut = {
                                     vm.prepareSignOut()
+                                    skipAutoPromptOnce = true
+                                    continueAsGuest = false
                                     currentUser = null
                                 }
                             )
@@ -219,6 +246,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ReelsFlowAppShell(
     viewModel: MainViewModel,
+    isGuestMode: Boolean,
+    onGoogleAuthSuccess: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -299,19 +328,48 @@ private fun ReelsFlowAppShell(
         }
     }
 
-    val connectInstagramAction = {
-        val appId = settings.instagramAppId
-        if (appId.isBlank() || settings.oauthBackendBaseUrl.isBlank()) {
-            currentTab = AppTab.SETTINGS
-            viewModel.showError(
-                "Enter your Meta App ID and HTTPS Backend Token Exchange URL in Settings first (no cookies or passwords)."
-            )
-        } else {
-            val launched = OAuthBrowserManager.launchInstagramOAuth(context, appId)
-            if (!launched) {
-                viewModel.showError("Unable to open browser for Instagram OAuth.")
+    val launchInstagramConnect: (String, String) -> Unit = { rawAppId, rawBackendUrl ->
+        val appId = rawAppId.trim()
+        val backendUrl = rawBackendUrl.trim().trimEnd('/')
+        when {
+            appId.isBlank() || backendUrl.isBlank() -> {
+                currentTab = AppTab.SETTINGS
+                viewModel.showError(
+                    "Enter your Meta App ID and HTTPS Backend URL in Settings first (no cookies or passwords)."
+                )
+            }
+            !backendUrl.startsWith("https://") -> {
+                currentTab = AppTab.SETTINGS
+                viewModel.showError(
+                    "Backend URL must start with https:// (Meta requires HTTPS for Instagram OAuth)."
+                )
+            }
+            else -> {
+                val launched = OAuthBrowserManager.launchInstagramOAuth(
+                    context = context,
+                    metaAppId = appId,
+                    backendBaseUrl = backendUrl
+                )
+                if (!launched) {
+                    viewModel.showError("Unable to open browser for Instagram OAuth.")
+                }
             }
         }
+    }
+
+    val connectInstagramAction: () -> Unit = {
+        launchInstagramConnect(settings.instagramAppId, settings.oauthBackendBaseUrl)
+    }
+
+    val signInWithGoogleAction: () -> Unit = {
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = onGoogleAuthSuccess,
+            onAuthError = { msg -> viewModel.showError(msg) },
+            scope = scope,
+            onAuthCancelled = { viewModel.showInfo("Google Sign-In cancelled.") }
+        )
     }
 
     val glass = LocalGlassTokens.current
@@ -464,6 +522,8 @@ private fun ReelsFlowAppShell(
                                         onOpenDiscover = { currentTab = AppTab.DISCOVER },
                                         onOpenHistory = { currentTab = AppTab.HISTORY },
                                         onOpenSettings = { currentTab = AppTab.SETTINGS },
+                                        isGuestMode = isGuestMode,
+                                        onSignInGoogle = signInWithGoogleAction,
                                         contentPadding = screenContentPadding
                                     )
                                     AppTab.DISCOVER -> DiscoverScreen(
@@ -511,7 +571,10 @@ private fun ReelsFlowAppShell(
                                         },
                                         onConnectYouTube = connectYouTubeAction,
                                         onDisconnectYouTube = { viewModel.disconnectYouTube() },
-                                        onConnectInstagram = connectInstagramAction,
+                                        onConnectInstagram = { igId, url ->
+                                            viewModel.saveOAuthClientConfig(settings.youtubeOAuthClientId, igId, url)
+                                            launchInstagramConnect(igId, url)
+                                        },
                                         onDisconnectInstagram = { viewModel.disconnectInstagram() },
                                         onUpdateSchedule = { mins, wifi -> viewModel.updateSchedule(mins, wifi) },
                                         onUpdateUploadDefaults = { priv, cat, manual ->
@@ -522,7 +585,11 @@ private fun ReelsFlowAppShell(
                                         },
                                         onLogout = {
                                             viewModel.prepareSignOut()
-                                            signOutFromGoogle(credentialManager, scope, onSignOut)
+                                            if (isGuestMode) {
+                                                onSignOut()
+                                            } else {
+                                                signOutFromGoogle(credentialManager, scope, onSignOut)
+                                            }
                                         },
                                         onDeleteAllData = {
                                             viewModel.deleteAccountData {
@@ -530,6 +597,8 @@ private fun ReelsFlowAppShell(
                                             }
                                         },
                                         onShowMessage = { viewModel.showInfo(it) },
+                                        isGuestMode = isGuestMode,
+                                        onSignInGoogle = signInWithGoogleAction,
                                         contentPadding = screenContentPadding
                                     )
                                 }

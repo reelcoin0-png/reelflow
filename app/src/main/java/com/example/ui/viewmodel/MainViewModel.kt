@@ -83,9 +83,11 @@ class MainViewModel(
 ) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val firestoreRepo = FirestoreRepository(appContext)
+    private val firestoreRepo by lazy { FirestoreRepository(appContext) }
     private val localDb = ReelsFlowDatabase.getInstance(appContext)
     private val prefs = AppPreferences(appContext)
+    val isGuestMode: Boolean
+        get() = currentUserId.isBlank() || Firebase.auth.currentUser == null
     private val geminiRepo = GeminiAiRepository()
     private val youTubeApi = YouTubeApiClient()
     private val instagramApi = InstagramApiClient()
@@ -146,7 +148,25 @@ class MainViewModel(
 
     private fun startObservingUserData() {
         val user = Firebase.auth.currentUser
-        if (user == null || currentUserId.isBlank()) return
+        if (user == null || currentUserId.isBlank()) {
+            // Guest / local mode: NEVER touch Firestore when unauthenticated.
+            val igToken = InMemoryTokenStore.instagramToken?.takeUnless { it.isExpired }
+            val ytToken = InMemoryTokenStore.youTubeToken?.takeUnless { it.isExpired }
+            _profile.value = UserProfile(
+                userId = "guest",
+                email = "",
+                displayName = "Guest Creator",
+                googleConnected = false,
+                youtubeConnected = ytToken != null,
+                instagramConnected = igToken != null,
+                instagramUsername = igToken?.username,
+                instagramTokenExpiryLabel = igToken?.expiryLabel,
+                manualApprovalRequired = true,
+                defaultPrivacy = "private",
+                lastActivityMessage = "Local mode active — sign in with Google anytime to sync."
+            )
+            return
+        }
 
         viewModelScope.launch {
             firestoreRepo.ensureUserProfile(
@@ -261,6 +281,104 @@ class MainViewModel(
         _banner.value = AsyncBannerState.Error(message)
     }
 
+    // --- Local vs Cloud Storage Helpers (never hit Firestore in Guest mode) ---
+    private suspend fun persistProfileFields(fields: Map<String, Any?>): Result<Unit> {
+        if (!isGuestMode) return firestoreRepo.updateProfileFields(fields)
+        val cur = _profile.value ?: UserProfile(userId = "guest", displayName = "Guest Creator")
+        _profile.value = cur.copy(
+            youtubeConnected = (fields["youtubeConnected"] as? Boolean) ?: cur.youtubeConnected,
+            youtubeChannelId = (fields["youtubeChannelId"] as? String) ?: cur.youtubeChannelId,
+            youtubeChannelName = (fields["youtubeChannelName"] as? String) ?: cur.youtubeChannelName,
+            youtubeChannelThumb = (fields["youtubeChannelThumb"] as? String) ?: cur.youtubeChannelThumb,
+            instagramConnected = (fields["instagramConnected"] as? Boolean) ?: cur.instagramConnected,
+            instagramUsername = (fields["instagramUsername"] as? String) ?: cur.instagramUsername,
+            instagramTokenExpiryLabel = (fields["instagramTokenExpiryLabel"] as? String) ?: cur.instagramTokenExpiryLabel,
+            automationEnabled = (fields["automationEnabled"] as? Boolean) ?: cur.automationEnabled,
+            automationPaused = (fields["automationPaused"] as? Boolean) ?: cur.automationPaused,
+            manualApprovalRequired = (fields["manualApprovalRequired"] as? Boolean) ?: cur.manualApprovalRequired,
+            defaultPrivacy = (fields["defaultPrivacy"] as? String) ?: cur.defaultPrivacy,
+            defaultCategoryId = (fields["defaultCategoryId"] as? String) ?: cur.defaultCategoryId
+        )
+        return Result.success(Unit)
+    }
+
+    private suspend fun recordEventLog(
+        eventType: String,
+        message: String,
+        severity: LogSeverity,
+        videoTitle: String? = null
+    ) {
+        if (!isGuestMode) {
+            firestoreRepo.appendLog(eventType, message, severity, videoTitle)
+            return
+        }
+        val entry = AutomationLog(
+            id = "local_${System.currentTimeMillis()}_${_logs.value.size}",
+            userId = "guest",
+            eventType = eventType.take(60),
+            message = message.take(400),
+            severity = severity.name,
+            videoTitle = videoTitle?.take(150)
+        )
+        _logs.value = (listOf(entry) + _logs.value).take(50)
+        _profile.value = _profile.value?.copy(lastActivityMessage = message.take(300))
+    }
+
+    private suspend fun persistNewVideo(item: VideoPipelineItem): Result<String> {
+        if (!isGuestMode) return firestoreRepo.createVideoItem(item)
+        val localId = item.id.ifBlank { "local_vid_${System.currentTimeMillis()}" }
+        val saved = item.copy(id = localId, userId = "guest")
+        val next = listOf(saved) + _videos.value
+        _videos.value = next
+        _stats.value = computeStats(next)
+        syncRoomCache(next)
+        return Result.success(localId)
+    }
+
+    private suspend fun persistVideoFields(videoId: String, fields: Map<String, Any?>): Result<Unit> {
+        if (!isGuestMode) return firestoreRepo.updateVideoFields(videoId, fields)
+        val next = _videos.value.map { cur ->
+            if (cur.id != videoId) cur else cur.copy(
+                status = (fields["status"] as? String) ?: cur.status,
+                ownershipConfirmed = (fields["ownershipConfirmed"] as? Boolean) ?: cur.ownershipConfirmed,
+                hasThirdPartyMusic = (fields["hasThirdPartyMusic"] as? Boolean) ?: cur.hasThirdPartyMusic,
+                hasThirdPartyFootage = (fields["hasThirdPartyFootage"] as? Boolean) ?: cur.hasThirdPartyFootage,
+                permissionStatus = (fields["permissionStatus"] as? String) ?: cur.permissionStatus,
+                licenseNotes = (fields["licenseNotes"] as? String) ?: cur.licenseNotes,
+                aiTopic = (fields["aiTopic"] as? String) ?: cur.aiTopic,
+                aiCategory = (fields["aiCategory"] as? String) ?: cur.aiCategory,
+                aiLanguage = (fields["aiLanguage"] as? String) ?: cur.aiLanguage,
+                aiQualityScore = (fields["aiQualityScore"] as? Number)?.toLong() ?: cur.aiQualityScore,
+                aiSuitability = (fields["aiSuitability"] as? String) ?: cur.aiSuitability,
+                aiDuplicateRisk = (fields["aiDuplicateRisk"] as? String) ?: cur.aiDuplicateRisk,
+                aiCopyrightRisk = (fields["aiCopyrightRisk"] as? String) ?: cur.aiCopyrightRisk,
+                aiAudioSummary = (fields["aiAudioSummary"] as? String) ?: cur.aiAudioSummary,
+                aiAnalysisNotes = (fields["aiAnalysisNotes"] as? String) ?: cur.aiAnalysisNotes,
+                generatedTitle = (fields["generatedTitle"] as? String) ?: cur.generatedTitle,
+                generatedDescription = (fields["generatedDescription"] as? String) ?: cur.generatedDescription,
+                generatedHashtags = (fields["generatedHashtags"] as? String) ?: cur.generatedHashtags,
+                generatedKeywords = (fields["generatedKeywords"] as? String) ?: cur.generatedKeywords,
+                generatedCategory = (fields["generatedCategory"] as? String) ?: cur.generatedCategory,
+                youtubePrivacy = (fields["youtubePrivacy"] as? String) ?: cur.youtubePrivacy,
+                youtubeVideoId = (fields["youtubeVideoId"] as? String) ?: cur.youtubeVideoId,
+                uploadProgress = (fields["uploadProgress"] as? Number)?.toLong() ?: cur.uploadProgress,
+                errorMessage = (fields["errorMessage"] as? String) ?: cur.errorMessage
+            )
+        }
+        _videos.value = next
+        _stats.value = computeStats(next)
+        syncRoomCache(next)
+        return Result.success(Unit)
+    }
+
+    private suspend fun removeVideo(videoId: String): Result<Unit> {
+        if (!isGuestMode) return firestoreRepo.deleteVideo(videoId)
+        val next = _videos.value.filterNot { it.id == videoId }
+        _videos.value = next
+        _stats.value = computeStats(next)
+        return Result.success(Unit)
+    }
+
     // --- Theme & Preferences ---
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefs.setThemeMode(mode) }
@@ -301,7 +419,7 @@ class MainViewModel(
 
     fun updateDefaultUploadPrefs(privacy: PrivacyOption, categoryId: String, manualApproval: Boolean) {
         viewModelScope.launch {
-            firestoreRepo.updateProfileFields(
+            persistProfileFields(
                 mapOf(
                     "defaultPrivacy" to privacy.apiValue,
                     "defaultCategoryId" to categoryId,
@@ -323,12 +441,17 @@ class MainViewModel(
     fun handleOAuthCallback(callback: OAuthCallbackResult) {
         viewModelScope.launch {
             if (!callback.error.isNullOrBlank()) {
-                val msg = "${callback.provider.replaceFirstChar { it.uppercase() }} authorization denied: ${callback.errorDescription ?: callback.error}"
+                val baseMsg = "${callback.provider.replaceFirstChar { it.uppercase() }} authorization denied: ${callback.errorDescription ?: callback.error}"
+                val msg = if (callback.provider == "youtube" && callback.error.equals("access_denied", ignoreCase = true)) {
+                    "$baseMsg. In Google Cloud Console (gen-lang-client-0578789862 → OAuth consent screen → Audience), add this Gmail to Test users or Publish & verify the app for all Gmail accounts."
+                } else {
+                    baseMsg
+                }
                 _banner.value = AsyncBannerState.Error(msg)
-                firestoreRepo.appendLog("OAUTH_DENIED", msg, LogSeverity.WARNING)
+                recordEventLog("OAUTH_DENIED", msg, LogSeverity.WARNING)
                 return@launch
             }
-            val code = callback.code
+            val code = callback.code?.trim()?.removeSuffix("#_")
             if (code.isNullOrBlank()) {
                 _banner.value = AsyncBannerState.Error("OAuth callback did not contain an authorization code.")
                 return@launch
@@ -353,7 +476,7 @@ class MainViewModel(
                 tokenService.exchangeInstagramCodeViaBackend(
                     backendBaseUrl = backendUrl,
                     code = code,
-                    redirectUri = OAuthConstants.INSTAGRAM_REDIRECT_URI,
+                    redirectUri = session.redirectUri,
                     state = session.state
                 ).onSuccess { bundle ->
                     val resolvedUsername = if (bundle.username.isNullOrBlank()) {
@@ -362,14 +485,14 @@ class MainViewModel(
                     } else {
                         bundle.username
                     }
-                    firestoreRepo.updateProfileFields(
+                    persistProfileFields(
                         mapOf(
                             "instagramConnected" to true,
                             "instagramUsername" to resolvedUsername,
                             "instagramTokenExpiryLabel" to (bundle.expiryLabel ?: "Managed by backend")
                         )
                     )
-                    firestoreRepo.appendLog(
+                    recordEventLog(
                         "INSTAGRAM_CONNECTED",
                         "Connected Instagram via official Meta OAuth (@$resolvedUsername).",
                         LogSeverity.SUCCESS
@@ -395,7 +518,7 @@ class MainViewModel(
         youTubeApi.fetchMyChannel(accessToken)
             .onSuccess { channel ->
                 prefs.addQuotaUsage(YouTubeQuotaCalculator.COST_CHANNELS_LIST)
-                firestoreRepo.updateProfileFields(
+                persistProfileFields(
                     mapOf(
                         "youtubeConnected" to true,
                         "youtubeChannelId" to channel.id,
@@ -403,7 +526,7 @@ class MainViewModel(
                         "youtubeChannelThumb" to channel.thumbnailUrl
                     )
                 )
-                firestoreRepo.appendLog(
+                recordEventLog(
                     "YOUTUBE_CONNECTED",
                     "Connected YouTube channel: ${channel.title} (${channel.id})",
                     LogSeverity.SUCCESS
@@ -421,7 +544,7 @@ class MainViewModel(
         viewModelScope.launch {
             YouTubeAuthorizationManager.clearCachedToken(appContext)
             _trendingShorts.value = emptyList()
-            firestoreRepo.updateProfileFields(
+            persistProfileFields(
                 mapOf(
                     "youtubeConnected" to false,
                     "youtubeChannelId" to "",
@@ -429,7 +552,7 @@ class MainViewModel(
                     "youtubeChannelThumb" to ""
                 )
             )
-            firestoreRepo.appendLog("YOUTUBE_DISCONNECTED", "Disconnected YouTube channel.", LogSeverity.INFO)
+            recordEventLog("YOUTUBE_DISCONNECTED", "Disconnected YouTube channel.", LogSeverity.INFO)
             _banner.value = AsyncBannerState.Info("YouTube channel disconnected.")
         }
     }
@@ -441,14 +564,14 @@ class MainViewModel(
             tokenService.revokeInstagramTokenViaBackend(backendUrl, currentToken)
             InMemoryTokenStore.instagramToken = null
             _instagramMedia.value = emptyList()
-            firestoreRepo.updateProfileFields(
+            persistProfileFields(
                 mapOf(
                     "instagramConnected" to false,
                     "instagramUsername" to "",
                     "instagramTokenExpiryLabel" to ""
                 )
             )
-            firestoreRepo.appendLog("INSTAGRAM_DISCONNECTED", "Disconnected Instagram account.", LogSeverity.INFO)
+            recordEventLog("INSTAGRAM_DISCONNECTED", "Disconnected Instagram account.", LogSeverity.INFO)
             _banner.value = AsyncBannerState.Info("Instagram disconnected.")
         }
     }
@@ -459,10 +582,10 @@ class MainViewModel(
             val s = localSettings.value
             if (enabled) {
                 AutomationWorker.schedulePeriodic(appContext, s.scheduleIntervalMinutes, s.wifiOnlyUpload)
-                firestoreRepo.updateProfileFields(
+                persistProfileFields(
                     mapOf("automationEnabled" to true, "automationPaused" to false)
                 )
-                firestoreRepo.appendLog(
+                recordEventLog(
                     "AUTOMATION_STARTED",
                     "Automation started (every ${s.scheduleIntervalMinutes} min). Manual ownership approval remains enforced.",
                     LogSeverity.SUCCESS
@@ -470,10 +593,10 @@ class MainViewModel(
                 _banner.value = AsyncBannerState.Success("Automation scheduled.")
             } else {
                 AutomationWorker.cancelPeriodic(appContext)
-                firestoreRepo.updateProfileFields(
+                persistProfileFields(
                     mapOf("automationEnabled" to false, "automationPaused" to false)
                 )
-                firestoreRepo.appendLog("AUTOMATION_STOPPED", "Automation stopped.", LogSeverity.INFO)
+                recordEventLog("AUTOMATION_STOPPED", "Automation stopped.", LogSeverity.INFO)
                 if (s.notifyUploads) {
                     NotificationHelper.postNotification(
                         appContext,
@@ -498,9 +621,9 @@ class MainViewModel(
                 val s = localSettings.value
                 AutomationWorker.schedulePeriodic(appContext, s.scheduleIntervalMinutes, s.wifiOnlyUpload)
             }
-            firestoreRepo.updateProfileFields(mapOf("automationPaused" to newPaused))
+            persistProfileFields(mapOf("automationPaused" to newPaused))
             val msg = if (newPaused) "Automation paused." else "Automation resumed."
-            firestoreRepo.appendLog(if (newPaused) "AUTOMATION_PAUSED" else "AUTOMATION_RESUMED", msg, LogSeverity.INFO)
+            recordEventLog(if (newPaused) "AUTOMATION_PAUSED" else "AUTOMATION_RESUMED", msg, LogSeverity.INFO)
             _banner.value = AsyncBannerState.Info(msg)
         }
     }
@@ -521,7 +644,7 @@ class MainViewModel(
                 .onSuccess { list ->
                     prefs.addQuotaUsage(YouTubeQuotaCalculator.COST_VIDEOS_LIST)
                     _trendingShorts.value = list
-                    firestoreRepo.appendLog(
+                    recordEventLog(
                         "DISCOVERY_YOUTUBE",
                         "Fetched ${list.size} trending videos from YouTube Data API v3 ($region).",
                         LogSeverity.INFO
@@ -574,9 +697,9 @@ class MainViewModel(
                 status = VideoPipelineStatus.DISCOVERED.name,
                 youtubePrivacy = defaultPrivacy
             )
-            firestoreRepo.createVideoItem(item)
+            persistNewVideo(item)
                 .onSuccess { id ->
-                    firestoreRepo.appendLog("VIDEO_SAVED", "Saved for review: ${short.title}", LogSeverity.INFO, short.title)
+                    recordEventLog("VIDEO_SAVED", "Saved for review: ${short.title}", LogSeverity.INFO, short.title)
                     _selectedVideoId.value = id
                     _banner.value = AsyncBannerState.Success("Added to pipeline. Confirm rights before publishing.")
                 }
@@ -605,10 +728,10 @@ class MainViewModel(
                 )
                 if (refreshed.isSuccess) {
                     activeToken = refreshed.getOrThrow()
-                    firestoreRepo.updateProfileFields(
+                    persistProfileFields(
                         mapOf("instagramTokenExpiryLabel" to (activeToken.expiryLabel ?: "Refreshed"))
                     )
-                    firestoreRepo.appendLog(
+                    recordEventLog(
                         "INSTAGRAM_REFRESHED",
                         "Refreshed Instagram OAuth session via HTTPS backend.",
                         LogSeverity.INFO
@@ -635,7 +758,7 @@ class MainViewModel(
             instagramApi.fetchMyVideosAndReels(activeToken.accessToken)
                 .onSuccess { list ->
                     _instagramMedia.value = list
-                    firestoreRepo.appendLog(
+                    recordEventLog(
                         "DISCOVERY_INSTAGRAM",
                         "Loaded ${list.size} Reels/videos from your authorized Instagram account.",
                         LogSeverity.INFO
@@ -654,7 +777,7 @@ class MainViewModel(
                         )
                         if (retryRefresh.isSuccess) {
                             val fresh = retryRefresh.getOrThrow()
-                            firestoreRepo.updateProfileFields(
+                            persistProfileFields(
                                 mapOf("instagramTokenExpiryLabel" to (fresh.expiryLabel ?: "Refreshed"))
                             )
                             instagramApi.fetchMyVideosAndReels(fresh.accessToken)
@@ -702,9 +825,9 @@ class MainViewModel(
                 status = VideoPipelineStatus.DISCOVERED.name,
                 youtubePrivacy = _profile.value?.defaultPrivacy ?: "private"
             )
-            firestoreRepo.createVideoItem(item)
+            persistNewVideo(item)
                 .onSuccess { id ->
-                    firestoreRepo.appendLog(
+                    recordEventLog(
                         "INSTAGRAM_REEL_SAVED",
                         "Imported own Instagram Reel: $title",
                         LogSeverity.SUCCESS,
@@ -765,9 +888,9 @@ class MainViewModel(
                     youtubePrivacy = _profile.value?.defaultPrivacy ?: "private",
                     errorMessage = if (validation.hasWarning) validation.message else ""
                 )
-                firestoreRepo.createVideoItem(item)
+                persistNewVideo(item)
                     .onSuccess { id ->
-                        firestoreRepo.appendLog("VIDEO_IMPORTED", "Imported local video: $title", LogSeverity.SUCCESS, title)
+                        recordEventLog("VIDEO_IMPORTED", "Imported local video: $title", LogSeverity.SUCCESS, title)
                         _selectedVideoId.value = id
                         _banner.value = if (validation.hasWarning) {
                             AsyncBannerState.Info("Imported with note: ${validation.message}")
@@ -812,9 +935,9 @@ class MainViewModel(
                 status = VideoPipelineStatus.DISCOVERED.name,
                 youtubePrivacy = _profile.value?.defaultPrivacy ?: "private"
             )
-            firestoreRepo.createVideoItem(item)
+            persistNewVideo(item)
                 .onSuccess { id ->
-                    firestoreRepo.appendLog("MANUAL_ADDED", "Added authorized entry: $cleanTitle", LogSeverity.INFO, cleanTitle)
+                    recordEventLog("MANUAL_ADDED", "Added authorized entry: $cleanTitle", LogSeverity.INFO, cleanTitle)
                     _selectedVideoId.value = id
                     _banner.value = AsyncBannerState.Success("Entry added. Run AI analysis or verify permissions.")
                 }
@@ -830,7 +953,7 @@ class MainViewModel(
         viewModelScope.launch {
             _isAnalyzing.value = true
             _banner.value = AsyncBannerState.Info("Analyzing with Gemini AI...")
-            firestoreRepo.updateVideoFields(item.id, mapOf("status" to VideoPipelineStatus.ANALYZING.name))
+            persistVideoFields(item.id, mapOf("status" to VideoPipelineStatus.ANALYZING.name))
 
             val thumbBitmap = withContext(Dispatchers.IO) { extractFrameBitmap(item.localUriString) }
             geminiRepo.analyzeVideo(item, thumbBitmap)
@@ -841,7 +964,7 @@ class MainViewModel(
                             item.hasThirdPartyFootage -> VideoPipelineStatus.BLOCKED.name
                         else -> VideoPipelineStatus.ANALYZED.name
                     }
-                    firestoreRepo.updateVideoFields(
+                    persistVideoFields(
                         item.id,
                         mapOf(
                             "status" to nextStatus,
@@ -857,7 +980,7 @@ class MainViewModel(
                             "errorMessage" to ""
                         )
                     )
-                    firestoreRepo.appendLog(
+                    recordEventLog(
                         "AI_ANALYZED",
                         "AI analysis completed (${report.qualityScore}/100): ${item.title}",
                         LogSeverity.SUCCESS,
@@ -876,14 +999,14 @@ class MainViewModel(
                 }
                 .onFailure { err ->
                     val msg = err.localizedMessage ?: "Gemini AI analysis failed."
-                    firestoreRepo.updateVideoFields(
+                    persistVideoFields(
                         item.id,
                         mapOf(
                             "status" to VideoPipelineStatus.FAILED.name,
                             "errorMessage" to msg.take(600)
                         )
                     )
-                    firestoreRepo.appendLog("AI_ERROR", msg, LogSeverity.ERROR, item.title)
+                    recordEventLog("AI_ERROR", msg, LogSeverity.ERROR, item.title)
                     _banner.value = AsyncBannerState.Error(msg)
                 }
             _isAnalyzing.value = false
@@ -914,7 +1037,7 @@ class MainViewModel(
                 hasThirdPartyMusic || hasThirdPartyFootage -> PermissionStatus.RESTRICTED_BLOCKED.name
                 else -> permissionStatus.name
             }
-            firestoreRepo.updateVideoFields(
+            persistVideoFields(
                 item.id,
                 mapOf(
                     "ownershipConfirmed" to ownershipConfirmed,
@@ -930,7 +1053,7 @@ class MainViewModel(
                 } else {
                     "Ownership verified and approved for publishing."
                 }
-                firestoreRepo.appendLog(
+                recordEventLog(
                     if (blocked) "RIGHTS_BLOCKED" else "RIGHTS_APPROVED",
                     msg,
                     if (blocked) LogSeverity.WARNING else LogSeverity.SUCCESS,
@@ -951,7 +1074,7 @@ class MainViewModel(
             _banner.value = AsyncBannerState.Info("Generating YouTube Shorts metadata...")
             geminiRepo.generateMetadata(item)
                 .onSuccess { meta ->
-                    firestoreRepo.updateVideoFields(
+                    persistVideoFields(
                         item.id,
                         mapOf(
                             "generatedTitle" to meta.title,
@@ -961,7 +1084,7 @@ class MainViewModel(
                             "generatedCategory" to meta.category
                         )
                     )
-                    firestoreRepo.appendLog(
+                    recordEventLog(
                         "METADATA_GENERATED",
                         "Generated title, description & hashtags for ${item.title}",
                         LogSeverity.SUCCESS,
@@ -987,7 +1110,7 @@ class MainViewModel(
                         "description" -> "generatedDescription"
                         else -> "generatedHashtags"
                     }
-                    firestoreRepo.updateVideoFields(item.id, mapOf(key to value))
+                    persistVideoFields(item.id, mapOf(key to value))
                     _banner.value = AsyncBannerState.Success("Regenerated $field.")
                 }
                 .onFailure { err ->
@@ -1007,7 +1130,7 @@ class MainViewModel(
     ) {
         if (item.statusEnum == VideoPipelineStatus.UPLOADED) return
         viewModelScope.launch {
-            firestoreRepo.updateVideoFields(
+            persistVideoFields(
                 item.id,
                 mapOf(
                     "generatedTitle" to HashtagSanitizer.sanitizeTitle(title),
@@ -1049,7 +1172,7 @@ class MainViewModel(
 
         viewModelScope.launch {
             _isUploading.value = true
-            firestoreRepo.updateVideoFields(
+            persistVideoFields(
                 item.id,
                 mapOf(
                     "status" to VideoPipelineStatus.UPLOADING.name,
@@ -1072,7 +1195,7 @@ class MainViewModel(
                 videoUri = Uri.parse(uriStr),
                 onProgress = { pct ->
                     viewModelScope.launch {
-                        firestoreRepo.updateVideoFields(
+                        persistVideoFields(
                             item.id,
                             mapOf("uploadProgress" to pct.toLong())
                         )
@@ -1080,7 +1203,7 @@ class MainViewModel(
                 }
             ).onSuccess { result ->
                 prefs.addQuotaUsage(YouTubeQuotaCalculator.COST_VIDEO_UPLOAD)
-                firestoreRepo.updateVideoFields(
+                persistVideoFields(
                     item.id,
                     mapOf(
                         "status" to VideoPipelineStatus.UPLOADED.name,
@@ -1091,7 +1214,7 @@ class MainViewModel(
                         "errorMessage" to ""
                     )
                 )
-                firestoreRepo.appendLog(
+                recordEventLog(
                     "UPLOAD_CONFIRMED",
                     "Published to YouTube Shorts (ID: ${result.videoId})",
                     LogSeverity.SUCCESS,
@@ -1107,14 +1230,14 @@ class MainViewModel(
                 _banner.value = AsyncBannerState.Success("Confirmed upload! Video ID: ${result.videoId}")
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "YouTube upload failed."
-                firestoreRepo.updateVideoFields(
+                persistVideoFields(
                     item.id,
                     mapOf(
                         "status" to VideoPipelineStatus.FAILED.name,
                         "errorMessage" to msg.take(600)
                     )
                 )
-                firestoreRepo.appendLog("UPLOAD_FAILED", msg, LogSeverity.ERROR, item.title)
+                recordEventLog("UPLOAD_FAILED", msg, LogSeverity.ERROR, item.title)
                 NotificationHelper.postNotification(
                     appContext,
                     NotificationHelper.CHANNEL_UPLOADS,
@@ -1130,7 +1253,7 @@ class MainViewModel(
 
     fun deleteVideoItem(item: VideoPipelineItem) {
         viewModelScope.launch {
-            firestoreRepo.deleteVideo(item.id)
+            removeVideo(item.id)
                 .onSuccess {
                     if (_selectedVideoId.value == item.id) _selectedVideoId.value = null
                     _banner.value = AsyncBannerState.Info("Removed from pipeline.")
@@ -1142,6 +1265,10 @@ class MainViewModel(
     }
 
     fun deleteAccountData(onComplete: () -> Unit) {
+        if (isGuestMode) {
+            onComplete()
+            return
+        }
         viewModelScope.launch {
             AutomationWorker.cancelPeriodic(appContext)
             InMemoryTokenStore.clearAll()
@@ -1164,9 +1291,11 @@ class MainViewModel(
         videosJob?.cancel()
         logsJob?.cancel()
         _trendingShorts.value = emptyList()
-        _instagramMedia.value = emptyList()
-        AutomationWorker.cancelPeriodic(appContext)
-        InMemoryTokenStore.clearAll()
+        if (!isGuestMode) {
+            _instagramMedia.value = emptyList()
+            AutomationWorker.cancelPeriodic(appContext)
+            InMemoryTokenStore.clearAll()
+        }
     }
 
     private data class LocalVideoMeta(

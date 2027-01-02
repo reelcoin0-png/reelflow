@@ -81,6 +81,8 @@ fun DashboardScreen(
     onOpenDiscover: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
+    isGuestMode: Boolean = false,
+    onSignInGoogle: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp)
 ) {
     val glass = LocalGlassTokens.current
@@ -224,10 +226,14 @@ fun DashboardScreen(
                 AccountStatusRow(
                     icon = Icons.Rounded.AccountCircle,
                     title = "Google Account",
-                    subtitle = profile?.email?.ifBlank { "Signed in" } ?: "Checking session...",
-                    connected = profile?.googleConnected == true,
-                    actionLabel = "Manage",
-                    onAction = onOpenSettings,
+                    subtitle = if (isGuestMode) {
+                        "Not signed in (local mode) · Tap to sign in"
+                    } else {
+                        profile?.email?.ifBlank { "Signed in" } ?: "Checking session..."
+                    },
+                    connected = !isGuestMode && profile?.googleConnected == true,
+                    actionLabel = if (isGuestMode) "Sign in" else "Manage",
+                    onAction = if (isGuestMode && onSignInGoogle != null) onSignInGoogle else onOpenSettings,
                     testTag = "status_google_card"
                 )
                 AccountStatusRow(

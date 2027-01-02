@@ -93,10 +93,25 @@ object OAuthBrowserManager {
         return openCustomTab(context, authUri)
     }
 
-    fun launchInstagramOAuth(context: Context, metaAppId: String): Boolean {
-        val cleanAppId = metaAppId.trim()
-        if (cleanAppId.isBlank()) return false
+    fun buildInstagramRedirectUri(backendBaseUrl: String): String {
+        val cleanBase = backendBaseUrl.trim().trimEnd('/')
+        return if (cleanBase.startsWith("https://")) {
+            "$cleanBase/api/oauth/instagram/callback"
+        } else {
+            OAuthConstants.INSTAGRAM_REDIRECT_URI
+        }
+    }
 
+    fun launchInstagramOAuth(
+        context: Context,
+        metaAppId: String,
+        backendBaseUrl: String
+    ): Boolean {
+        val cleanAppId = metaAppId.trim()
+        val cleanBase = backendBaseUrl.trim().trimEnd('/')
+        if (cleanAppId.isBlank() || !cleanBase.startsWith("https://")) return false
+
+        val redirectUri = buildInstagramRedirectUri(cleanBase)
         val codeVerifier = OAuthPkceHelper.generateCodeVerifier()
         val state = OAuthPkceHelper.generateStateToken()
 
@@ -105,12 +120,12 @@ object OAuthBrowserManager {
             state = state,
             codeVerifier = codeVerifier,
             clientId = cleanAppId,
-            redirectUri = OAuthConstants.INSTAGRAM_REDIRECT_URI
+            redirectUri = redirectUri
         )
 
         val authUri = Uri.parse(OAuthConstants.INSTAGRAM_AUTH_ENDPOINT).buildUpon()
             .appendQueryParameter("client_id", cleanAppId)
-            .appendQueryParameter("redirect_uri", OAuthConstants.INSTAGRAM_REDIRECT_URI)
+            .appendQueryParameter("redirect_uri", redirectUri)
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("scope", OAuthConstants.INSTAGRAM_SCOPES)
             .appendQueryParameter("state", state)
@@ -123,12 +138,13 @@ object OAuthBrowserManager {
         if (uri == null || uri.scheme != "reelsflow" || uri.host != "oauth") return null
         val provider = uri.lastPathSegment?.lowercase() ?: return null
         if (provider != "youtube" && provider != "instagram") return null
+        val cleanCode = uri.getQueryParameter("code")?.trim()?.removeSuffix("#_")
         return OAuthCallbackResult(
             provider = provider,
-            code = uri.getQueryParameter("code"),
-            state = uri.getQueryParameter("state"),
-            error = uri.getQueryParameter("error"),
-            errorDescription = uri.getQueryParameter("error_description")
+            code = cleanCode,
+            state = uri.getQueryParameter("state")?.trim(),
+            error = uri.getQueryParameter("error")?.trim(),
+            errorDescription = uri.getQueryParameter("error_description")?.trim()
         )
     }
 

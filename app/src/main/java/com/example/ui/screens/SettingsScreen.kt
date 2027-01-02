@@ -66,7 +66,7 @@ fun SettingsScreen(
     onSaveOAuthConfig: (String, String, String) -> Unit,
     onConnectYouTube: () -> Unit,
     onDisconnectYouTube: () -> Unit,
-    onConnectInstagram: () -> Unit,
+    onConnectInstagram: (String, String) -> Unit,
     onDisconnectInstagram: () -> Unit,
     onUpdateSchedule: (Int, Boolean) -> Unit,
     onUpdateUploadDefaults: (PrivacyOption, String, Boolean) -> Unit,
@@ -74,6 +74,8 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     onDeleteAllData: () -> Unit,
     onShowMessage: (String) -> Unit,
+    isGuestMode: Boolean = false,
+    onSignInGoogle: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp)
 ) {
     val context = LocalContext.current
@@ -253,7 +255,7 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassSecondaryButton(
                         text = "Connect Instagram",
-                        onClick = onConnectInstagram,
+                        onClick = { onConnectInstagram(igAppId, backendUrl) },
                         icon = Icons.Rounded.Link,
                         modifier = Modifier.weight(1f),
                         testTag = "settings_connect_instagram_btn"
@@ -275,8 +277,19 @@ fun SettingsScreen(
                     testTag = "save_oauth_config_btn"
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                val igRedirectHint = if (backendUrl.trim().startsWith("https://")) {
+                    "${backendUrl.trim().trimEnd('/')}/api/oauth/instagram/callback"
+                } else {
+                    "https://YOUR-BACKEND/api/oauth/instagram/callback"
+                }
                 Text(
-                    text = "PKCE Redirect URIs: reelsflow://oauth/youtube · reelsflow://oauth/instagram",
+                    text = "Meta Valid OAuth Redirect URI: $igRedirectHint",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "App Deep Link: reelsflow://oauth/instagram · YouTube PKCE: reelsflow://oauth/youtube",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -396,22 +409,46 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                GlassSecondaryButton(
-                    text = "Log Out (${profile?.email?.ifBlank { "Google" } ?: "Google"})",
-                    onClick = onLogout,
-                    icon = Icons.AutoMirrored.Rounded.Logout,
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "logout_button"
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                GlassSecondaryButton(
-                    text = "Delete All Account Data",
-                    onClick = { showDeleteConfirm = true },
-                    icon = Icons.Rounded.DeleteForever,
-                    destructive = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "delete_account_data_button"
-                )
+                if (isGuestMode) {
+                    GlassPrimaryButton(
+                        text = "Sign In with Google",
+                        onClick = { onSignInGoogle?.invoke() },
+                        icon = Icons.Rounded.Key,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "settings_signin_google_button"
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Local mode active — sign in with Google anytime to enable cloud sync.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    GlassSecondaryButton(
+                        text = "Back to Sign-In Screen",
+                        onClick = onLogout,
+                        icon = Icons.AutoMirrored.Rounded.Logout,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "logout_button"
+                    )
+                } else {
+                    GlassSecondaryButton(
+                        text = "Log Out (${profile?.email?.ifBlank { "Google" } ?: "Google"})",
+                        onClick = onLogout,
+                        icon = Icons.AutoMirrored.Rounded.Logout,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "logout_button"
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    GlassSecondaryButton(
+                        text = "Delete All Account Data",
+                        onClick = { showDeleteConfirm = true },
+                        icon = Icons.Rounded.DeleteForever,
+                        destructive = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "delete_account_data_button"
+                    )
+                }
             }
         }
     }

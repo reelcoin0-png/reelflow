@@ -86,25 +86,27 @@ fun GlassBackdrop(
                 )
                 // Subtle architectural hairline grid
                 val step = 48.dp.toPx()
-                var x = step
-                while (x < size.width) {
-                    drawLine(
-                        color = gridTint,
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
-                        strokeWidth = 1f
-                    )
-                    x += step
-                }
-                var y = step
-                while (y < size.height) {
-                    drawLine(
-                        color = gridTint,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 1f
-                    )
-                    y += step
+                if (step > 0f) {
+                    var x = step
+                    while (x < size.width) {
+                        drawLine(
+                            color = gridTint,
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 1f
+                        )
+                        x += step
+                    }
+                    var y = step
+                    while (y < size.height) {
+                        drawLine(
+                            color = gridTint,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1f
+                        )
+                        y += step
+                    }
                 }
             },
         content = content
